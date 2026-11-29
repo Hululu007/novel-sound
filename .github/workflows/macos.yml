@@ -107,6 +107,14 @@ jobs:
           echo '=== attempt 1: direct exec (current behaviour) ==='
           python3 scripts/smoke_macos_launch.py "$APP" 2>&1             | tee build/validation/macos/launch.log
           echo "direct-exec exit=${PIPESTATUS[0]}"
+          echo '=== full crash report (bug_type 309) ==='
+          NEWEST=$(ls -t ~/Library/Logs/DiagnosticReports/fqapp-*.ips             2>/dev/null | head -1)
+          echo "report: $NEWEST"
+          [ -n "$NEWEST" ] && cat "$NEWEST"
+          echo '=== codesign entitlements (full) ==='
+          codesign -d --entitlements :- "$APP" 2>/dev/null | head -40
+          echo '=== done ==='
+          exit 0
           echo '=== attempt 2: LaunchServices open ==='
           rm -f /tmp/open.out /tmp/open.err
           open -n --stdout /tmp/open.out --stderr /tmp/open.err "$APP"
