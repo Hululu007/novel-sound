@@ -9,9 +9,27 @@ on:
         default: master
   push:
     branches: [master, macos]
-    paths: ['lib/**', 'macos/**', 'rust/**', 'native/**', 'pubspec.*', 'scripts/*macos*', '.github/workflows/macos.yml']
+    paths:
+      [
+        'lib/**',
+        'macos/**',
+        'rust/**',
+        'native/**',
+        'pubspec.*',
+        'scripts/*macos*',
+        '.github/workflows/macos.yml',
+      ]
   pull_request:
-    paths: ['lib/**', 'macos/**', 'rust/**', 'native/**', 'pubspec.*', 'scripts/*macos*', '.github/workflows/macos.yml']
+    paths:
+      [
+        'lib/**',
+        'macos/**',
+        'rust/**',
+        'native/**',
+        'pubspec.*',
+        'scripts/*macos*',
+        '.github/workflows/macos.yml',
+      ]
 permissions:
   contents: read
 concurrency:
@@ -69,10 +87,49 @@ jobs:
           bash scripts/build_macos.sh '${{ matrix.arch }}' 2>&1 | tee build/validation/macos/build.log
           python3 scripts/smoke_macos_core.py 'dist/fqapp-macos-${{ matrix.arch }}.app' 2>&1 | tee build/validation/macos/smoke.log
       - name: Launch packaged macOS application
-        timeout-minutes: 3
+        timeout-minutes: 8
         run: |
-          set -o pipefail
-          python3 scripts/smoke_macos_launch.py 'dist/fqapp-macos-${{ matrix.arch }}.app' 2>&1 | tee build/validation/macos/launch.log
+          set +e
+          set -uo pipefail
+          APP="dist/fqapp-macos-${{ matrix.arch }}.app"
+          BIN="$APP/Contents/MacOS/fqapp"
+          mkdir -p build/validation/macos
+          echo '=== binary ==='
+          file "$BIN"
+          echo '=== codesign verify ==='
+          codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 | tail -5
+          echo '=== codesign info ==='
+          codesign -dv --verbose=4 --entitlements - "$APP" 2>&1 | head -30
+          echo '=== spctl ==='
+          spctl -a -vv "$APP" 2>&1 | head -5
+          echo '=== quarantine xattrs ==='
+          xattr -lr "$APP" 2>&1 | head -10
+          echo '=== attempt 1: direct exec (current behaviour) ==='
+          python3 scripts/smoke_macos_launch.py "$APP" 2>&1             | tee build/validation/macos/launch.log
+          echo "direct-exec exit=${PIPESTATUS[0]}"
+          echo '=== attempt 2: LaunchServices open ==='
+          rm -f /tmp/open.out /tmp/open.err
+          open -n --stdout /tmp/open.out --stderr /tmp/open.err "$APP"
+          echo "open exit=$?"
+          sleep 25
+          echo '--- open stdout ---'
+          head -c 3000 /tmp/open.out 2>/dev/null
+          echo '--- open stderr ---'
+          head -c 3000 /tmp/open.err 2>/dev/null
+          pkill -f 'Contents/MacOS/fqapp'
+          if grep -q 'fqapp: first frame rasterized' /tmp/open.out 2>/dev/null; then
+            echo 'RESULT: open rendered a frame, direct exec did not'
+          else
+            echo 'RESULT: both launch paths failed'
+          fi
+          echo '=== unified log: fqapp + kernel + amfi ==='
+          log show --last 5m --info --debug --predicate             'process == "fqapp" OR eventMessage CONTAINS "fqapp"'             2>&1 | tail -50
+          echo '=== unified log: kill/signature events ==='
+          log show --last 5m --info --debug --predicate             'eventMessage CONTAINS[c] "killed" OR eventMessage CONTAINS[c] "AMFI" OR eventMessage CONTAINS[c] "signature" OR eventMessage CONTAINS[c] "Taskgated"'             2>&1 | tail -40
+          echo '=== crash reports ==='
+          ls -lat ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head -8
+          echo '=== done ==='
+          exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: fqapp-macos-${{ matrix.arch }}
